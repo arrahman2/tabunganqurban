@@ -1805,25 +1805,24 @@ function renderReport() {
 // WA MESSAGING — API DIRECT SEND
 // ========================
 const ADMIN_WA = '6281243179324';
-const WA_API_URL = 'https://ai.appsheetindonesia.my.id/send-message';
-const WA_API_KEY = 'fKjP96lfZLrzXbI2Rq7bhWThvveenJ';
-const WA_SENDER  = '6285651001150';
-const WA_FOOTER  = 'Sent via Arrahman2';
+const WA_API_URL = 'https://whatsapp.venusverse.me/api/session/arrahman2/send';
+const WA_API_KEY = 'e8627f9c8e9f46cca62f61273f5f9ee05792cbb183294407b41ad85b7cdc8790';
 const BLAST_DELAY = 20000; // 20 detik antar pesan blast
 
 // ---- Kirim via API langsung (tanpa buka WA) ----
 async function sendWaAPI(targetWa, message) {
-  const number = String(targetWa).replace(/[^0-9]/g, '');
-  const qs = 'api_key=' + encodeURIComponent(WA_API_KEY)
-    + '&sender=' + encodeURIComponent(WA_SENDER)
-    + '&number=' + number
-    + '&message=' + encodeURIComponent(message)
-    + '&footer=' + encodeURIComponent(WA_FOOTER);
+  const to = String(targetWa).replace(/[^0-9]/g, '');
   try {
-    const res = await fetch(WA_API_URL + '?' + qs);
+    const res = await fetch(WA_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': WA_API_KEY
+      },
+      body: JSON.stringify({ to, message, media: [] })
+    });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok || json.status === false || json.success === false || json.error)
-      throw new Error(json.message || json.msg || json.error || 'Gagal kirim');
+    if (!res.ok) throw new Error(json?.message || 'Gagal kirim');
     return { ok: true };
   } catch (e) {
     return { ok: false, err: e.message };
