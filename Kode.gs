@@ -22,7 +22,7 @@
 // ⚠️ GANTI dengan ID Google Spreadsheet Anda
 // Cara dapat ID: buka spreadsheet → lihat URL
 // https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit
-const SPREADSHEET_ID = 'PASTE_SPREADSHEET_ID_DISINI';
+const SPREADSHEET_ID = '1LWPkXVa1bDe9tZMYVmwZOfttzEGrTW7PyTkqrfAUnhI';
 
 // ID Folder Google Drive utama untuk penyimpanan bukti pembayaran
 // https://drive.google.com/drive/folders/1OO80rTGI-ITcgGF0uUyvp3aqpcSjloir
