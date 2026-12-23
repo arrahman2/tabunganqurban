@@ -2207,25 +2207,33 @@ function renderReport() {
 // WA MESSAGING — API DIRECT SEND
 // ========================
 const ADMIN_WA = '6281243179324';
-const WA_API_URL = 'https://ai.appsheetindonesia.my.id/send-message';
-const WA_API_KEY = 'fKjP96lfZLrzXbI2Rq7bhWThvveenJ';
+const WA_API_URL = 'https://wa.diginus.store/send-message';
+const WA_API_KEY = 'mpwa_750e72c34725e5010526d032752026d5';
 const WA_SENDER  = '6285651001150';
-const WA_FOOTER  = 'Sent via Arrahman2';
+const WA_FOOTER  = '';
 const BLAST_DELAY = 20000; // 20 detik antar pesan blast
 
 // ---- Kirim via API langsung (tanpa buka WA) ----
 async function sendWaAPI(targetWa, message) {
   const number = String(targetWa).replace(/[^0-9]/g, '');
-  const qs = 'api_key=' + encodeURIComponent(WA_API_KEY)
-    + '&sender=' + encodeURIComponent(WA_SENDER)
-    + '&number=' + number
-    + '&message=' + encodeURIComponent(message)
-    + '&footer=' + encodeURIComponent(WA_FOOTER);
   try {
-    const res = await fetch(WA_API_URL + '?' + qs);
-    const json = await res.json().catch(() => ({}));
+    const res = await fetch(WA_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: WA_API_KEY,
+        sender: WA_SENDER,
+        number: number,
+        message: message,
+        footer: WA_FOOTER
+      })
+    });
+    const text = await res.text();
+    console.log(text);
+    let json = {};
+    try { json = JSON.parse(text); } catch (_) {}
     if (!res.ok || json.status === false || json.success === false || json.error)
-      throw new Error(json.message || json.msg || json.error || 'Gagal kirim');
+      throw new Error(json.message || json.msg || json.error || 'Gagal kirim (HTTP ' + res.status + ')');
     return { ok: true };
   } catch (e) {
     return { ok: false, err: e.message };
