@@ -286,6 +286,84 @@ select.form-control { cursor:pointer; }
 .justify-between { justify-content:space-between; }
 .flex-wrap { flex-wrap:wrap; }
 .w-full { width:100%; }
+
+/* PROOF UPLOAD */
+.upload-dropzone {
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 18px 16px;
+  text-align: center;
+  background: var(--bg);
+  cursor: pointer;
+  transition: all 0.2s;
+  position: relative;
+}
+.upload-dropzone:hover, .upload-dropzone.dragover {
+  border-color: var(--primary);
+  background: var(--primary-pale);
+}
+.upload-dropzone.has-file {
+  border-style: solid;
+  border-color: var(--success);
+  background: var(--success-pale);
+  padding: 12px 14px;
+  text-align: left;
+}
+.upload-dropzone input[type="file"] {
+  display: none;
+}
+.upload-placeholder-icon { font-size: 28px; margin-bottom: 6px; }
+.upload-placeholder-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.upload-placeholder-sub { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+.upload-preview { display: flex; align-items: center; gap: 12px; }
+.upload-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid rgba(5,150,105,0.3);
+  background: #fff;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+}
+.upload-meta { flex: 1; min-width: 0; }
+.upload-meta-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #065f46;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.upload-meta-size { font-size: 11px; color: #047857; margin-top: 2px; }
+.upload-remove {
+  background: #fff;
+  border: 1px solid var(--border-strong);
+  color: var(--danger);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s;
+}
+.upload-remove:hover { background: var(--danger-pale); border-color: var(--danger); }
+.upload-rename-box {
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: var(--primary-pale);
+  border: 1px solid #a7d7bc;
+  border-radius: 8px;
+  font-size: 11.5px;
+  color: var(--primary-dark);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.upload-rename-box strong { color: var(--primary-dark); }
 </style>
 </head>
 <body>
@@ -1289,6 +1367,274 @@ function renderPaymentTable() {
     </table>`;
 }
 
+// ---- PROOF UPLOAD HELPERS ----
+const MAX_PROOF_FILE_MB = 10;
+const selectedProofFiles = { single: null, bulk: null };
+const selectedProofUrls  = { single: null, bulk: null };
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatFileSize(bytes) {
+  if (!bytes || bytes < 1024) return (bytes || 0) + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function getProofExtension(file) {
+  const name = String(file?.name || '');
+  const dotIdx = name.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < name.length - 1) {
+    const ext = name.substring(dotIdx + 1).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (ext && ext.length <= 5) return '.' + ext;
+  }
+  const map = {
+    'image/jpeg': '.jpg', 'image/jpg': '.jpg', 'image/png': '.png',
+    'image/webp': '.webp', 'image/gif': '.gif', 'image/heic': '.heic',
+    'image/heif': '.heif', 'application/pdf': '.pdf'
+  };
+  return map[String(file?.type || '').toLowerCase()] || '.jpg';
+}
+
+function shouldCompressProofImage(file) {
+  const mime = String(file?.type || '').toLowerCase();
+  return mime.startsWith('image/') && mime !== 'image/gif' && mime !== 'image/heic' && mime !== 'image/heif' && file.size > 1024 * 1024;
+}
+
+function buildProofFileName(monthNums, file) {
+  const monthNames = monthNums.map(mn => MONTHS[mn - 1]?.name).filter(Boolean);
+  const label = monthNames.length ? monthNames.join(', ') : '(pilih bulan)';
+  const ext = shouldCompressProofImage(file) ? '.jpg' : getProofExtension(file);
+  return 'Pembayaran Bulan ' + label + ext;
+}
+
+function getUploadWidgetHtml(scope, memberId, hintText) {
+  const inputId = scope === 'single' ? 'pmProofFile' : 'bulkProofFile';
+  return `
+    <div class="form-group">
+      <label class="form-label">Upload Bukti Pembayaran</label>
+      <div class="upload-dropzone" id="${scope}Dropzone" onclick="document.getElementById('${inputId}').click()">
+        <input type="file" id="${inputId}" accept="image/*,application/pdf" onchange="handleProofFileChange('${scope}', this, '${memberId}')">
+        <div id="${scope}DropPlaceholder">
+          <div class="upload-placeholder-icon">📤</div>
+          <div class="upload-placeholder-title">Klik atau seret file bukti bayar ke sini</div>
+          <div class="upload-placeholder-sub">JPG, PNG, WEBP, atau PDF · Maks. ${MAX_PROOF_FILE_MB} MB</div>
+        </div>
+        <div id="${scope}ProofPreview" style="display:none"></div>
+      </div>
+      <div id="${scope}RenameInfo" class="upload-rename-box" style="display:none"></div>
+      <div class="form-hint">${hintText}</div>
+    </div>`;
+}
+
+function revokeProofObjectUrl(scope) {
+  if (selectedProofUrls[scope]) {
+    URL.revokeObjectURL(selectedProofUrls[scope]);
+    selectedProofUrls[scope] = null;
+  }
+}
+
+function resetProofState(scope) {
+  revokeProofObjectUrl(scope);
+  selectedProofFiles[scope] = null;
+}
+
+function clearProofFile(scope, memberId, ev) {
+  if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+  resetProofState(scope);
+  const inputId = scope === 'single' ? 'pmProofFile' : 'bulkProofFile';
+  const input = document.getElementById(inputId);
+  if (input) input.value = '';
+  const dz = document.getElementById(scope + 'Dropzone');
+  const ph = document.getElementById(scope + 'DropPlaceholder');
+  const pv = document.getElementById(scope + 'ProofPreview');
+  const info = document.getElementById(scope + 'RenameInfo');
+  if (dz) dz.classList.remove('has-file');
+  if (ph) ph.style.display = 'block';
+  if (pv) { pv.style.display = 'none'; pv.innerHTML = ''; }
+  if (info) { info.style.display = 'none'; info.innerHTML = ''; }
+}
+
+function handleProofFileChange(scope, inputEl, memberId) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+
+  const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+  const isImage = file.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(file.name);
+  if (!isImage && !isPdf) {
+    showNotif('Format file tidak didukung. Gunakan foto (JPG/PNG/WEBP) atau PDF.', 'error');
+    inputEl.value = '';
+    return;
+  }
+  if (file.size > MAX_PROOF_FILE_MB * 1024 * 1024) {
+    showNotif(`Ukuran file terlalu besar (maks. ${MAX_PROOF_FILE_MB} MB).`, 'error');
+    inputEl.value = '';
+    return;
+  }
+
+  revokeProofObjectUrl(scope);
+  selectedProofFiles[scope] = file;
+
+  const dz = document.getElementById(scope + 'Dropzone');
+  const ph = document.getElementById(scope + 'DropPlaceholder');
+  const pv = document.getElementById(scope + 'ProofPreview');
+
+  let thumbHtml = `<div class="upload-thumb">📄</div>`;
+  if (isImage) {
+    const objUrl = URL.createObjectURL(file);
+    selectedProofUrls[scope] = objUrl;
+    thumbHtml = `<img src="${objUrl}" alt="Preview bukti" class="upload-thumb">`;
+  }
+
+  const compressNote = shouldCompressProofImage(file) ? ' · otomatis dikompres' : '';
+  if (dz) dz.classList.add('has-file');
+  if (ph) ph.style.display = 'none';
+  if (pv) {
+    pv.style.display = 'block';
+    pv.innerHTML = `
+      <div class="upload-preview">
+        ${thumbHtml}
+        <div class="upload-meta">
+          <div class="upload-meta-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</div>
+          <div class="upload-meta-size">${formatFileSize(file.size)}${compressNote}</div>
+        </div>
+        <button type="button" class="upload-remove" onclick="clearProofFile('${scope}','${memberId}',event)">✕ Ganti</button>
+      </div>`;
+  }
+  updateProofRenamePreview(scope, memberId);
+}
+
+function updateProofRenamePreview(scope, memberId) {
+  const info = document.getElementById(scope + 'RenameInfo');
+  const file = selectedProofFiles[scope];
+  if (!info) return;
+  if (!file) { info.style.display = 'none'; return; }
+
+  const m = DB.members.find(x => x.id === memberId);
+  let monthNums = [];
+  if (scope === 'single') {
+    const mn = parseInt(document.getElementById('pmMonth')?.value);
+    if (mn) monthNums = [mn];
+  } else {
+    monthNums = [...document.querySelectorAll('[id^="bulkCb_"]:checked')]
+      .map(cb => parseInt(cb.value))
+      .filter(Boolean)
+      .sort((a, b) => a - b);
+  }
+
+  const finalName = buildProofFileName(monthNums, file);
+  const memberFolder = m?.name || 'Shohibul';
+  info.style.display = 'block';
+  info.innerHTML = `
+    <div>📁 <strong>Folder Drive:</strong> ${escapeHtml(memberFolder)}</div>
+    <div>📝 <strong>Nama file otomatis:</strong> ${escapeHtml(finalName)}</div>`;
+}
+
+function setupProofDropzone(scope, memberId) {
+  const dz = document.getElementById(scope + 'Dropzone');
+  const inputId = scope === 'single' ? 'pmProofFile' : 'bulkProofFile';
+  const input = document.getElementById(inputId);
+  if (!dz || !input) return;
+
+  ['dragenter', 'dragover'].forEach(evt => {
+    dz.addEventListener(evt, e => {
+      e.preventDefault(); e.stopPropagation();
+      dz.classList.add('dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach(evt => {
+    dz.addEventListener(evt, e => {
+      e.preventDefault(); e.stopPropagation();
+      dz.classList.remove('dragover');
+    });
+  });
+  dz.addEventListener('drop', e => {
+    const dt = e.dataTransfer;
+    if (dt?.files?.length) {
+      const transfer = new DataTransfer();
+      transfer.items.add(dt.files[0]);
+      input.files = transfer.files;
+      handleProofFileChange(scope, input, memberId);
+    }
+  });
+}
+
+function readFileAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Gagal membaca file'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function prepareProofPayload(file) {
+  if (!shouldCompressProofImage(file)) {
+    const dataUrl = await readFileAsDataURL(file);
+    return {
+      base64Data: dataUrl,
+      mimeType: file.type || ( /\.pdf$/i.test(file.name) ? 'application/pdf' : 'image/jpeg' ),
+      fileName: file.name
+    };
+  }
+  // Kompres foto besar agar upload cepat & hemat ruang Drive
+  const dataUrl = await readFileAsDataURL(file);
+  const img = await new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Gagal memproses gambar'));
+    image.src = dataUrl;
+  });
+  const maxDim = 1600;
+  let w = img.width, h = img.height;
+  if (w > maxDim || h > maxDim) {
+    if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+    else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const compressed = canvas.toDataURL('image/jpeg', 0.82);
+  const baseName = file.name.replace(/\.[^/.]+$/, '') || 'bukti';
+  return {
+    base64Data: compressed,
+    mimeType: 'image/jpeg',
+    fileName: baseName + '.jpg'
+  };
+}
+
+async function uploadProofToDrive(file, member, group, monthNums) {
+  if (!useSheets()) {
+    throw new Error('GAS_URL belum diisi. Upload bukti ke Google Drive membutuhkan koneksi Google Apps Script.');
+  }
+  const monthLabel = monthNums.map(mn => MONTHS[mn - 1]?.name).filter(Boolean).join(', ');
+  const prepared = await prepareProofPayload(file);
+  const res = await gasRequest('uploadProof', {
+    data: {
+      memberId: member.id,
+      memberName: member.name,
+      groupName: group?.name || '',
+      monthLabel,
+      fileName: prepared.fileName,
+      mimeType: prepared.mimeType,
+      base64Data: prepared.base64Data
+    }
+  });
+  if (!res?.proofUrl) {
+    throw new Error('Server tidak mengembalikan link bukti Google Drive.');
+  }
+  return res;
+}
+
 function openPaymentForm(memberId, monthNum) {
   const m = DB.members.find(x=>x.id===memberId);
   if (!m) return;
@@ -1296,6 +1642,7 @@ function openPaymentForm(memberId, monthNum) {
   const paidMonths = getMemberPaidMonths(memberId);
   const curMonth = getCurrentMonth();
   const unpaid = MONTHS.filter(mo=>!paidMonths.includes(mo.num));
+  resetProofState('single');
 
   document.getElementById('paymentModalTitle').textContent = '💰 Input Pembayaran — ' + m.name;
   document.getElementById('paymentModalBody').innerHTML = `
@@ -1305,7 +1652,7 @@ function openPaymentForm(memberId, monthNum) {
     </div>
     <div class="form-group">
       <label class="form-label">Pilih Bulan Pembayaran*</label>
-      <select class="form-control" id="pmMonth">
+      <select class="form-control" id="pmMonth" onchange="updateProofRenamePreview('single','${memberId}')">
         ${unpaid.map(mo=>`<option value="${mo.num}"${mo.num===(monthNum||curMonth)?' selected':''}>${mo.name} (Bulan ${mo.num})</option>`).join('')}
       </select>
       ${!unpaid.length?'<div class="form-hint" style="color:var(--success)">✅ Semua bulan sudah lunas!</div>':''}
@@ -1320,11 +1667,7 @@ function openPaymentForm(memberId, monthNum) {
         <input type="number" class="form-control" id="pmAmount" value="${m.type}" min="0">
       </div>
     </div>
-    <div class="form-group">
-      <label class="form-label">Link Bukti Pembayaran</label>
-      <input type="url" class="form-control" id="pmProof" placeholder="https://drive.google.com/... atau link lainnya">
-      <div class="form-hint">Opsional. Link Google Drive, WhatsApp, atau platform penyimpanan lainnya</div>
-    </div>
+    ${getUploadWidgetHtml('single', memberId, 'Opsional. Bukti otomatis disimpan ke folder shohibul di Google Drive dan dinamai sesuai bulan.')}
     <div class="form-group">
       <label class="form-label">Catatan</label>
       <input type="text" class="form-control" id="pmNote" placeholder="Catatan tambahan (opsional)">
@@ -1334,39 +1677,69 @@ function openPaymentForm(memberId, monthNum) {
       <button class="btn btn-success" onclick="savePayment('${memberId}')" ${!unpaid.length?'disabled':''}>✅ Simpan Pembayaran</button>
     </div>`;
   openModal('paymentModal');
+  setupProofDropzone('single', memberId);
 }
 
 async function savePayment(memberId) {
   const month = parseInt(document.getElementById('pmMonth').value);
   const payDate = document.getElementById('pmDate').value;
   const amount = parseInt(document.getElementById('pmAmount').value)||0;
-  const proofUrl = document.getElementById('pmProof').value.trim();
   const note = document.getElementById('pmNote').value.trim();
+  const proofFile = selectedProofFiles.single;
   if (!payDate) { showNotif('Tanggal bayar wajib diisi', 'error'); return; }
   if (!amount) { showNotif('Jumlah bayar wajib diisi', 'error'); return; }
   const exists = DB.payments.find(p=>p.memberId===memberId&&p.month===month);
   if (exists) { showNotif('Bulan ini sudah pernah diinput!', 'error'); return; }
 
-  // Disable tombol saat proses simpan
+  const m = DB.members.find(x=>x.id===memberId);
+  const g = m ? DB.groups.find(x=>x.id===m.groupId) : null;
+
+  // Disable tombol saat proses upload & simpan
   const saveBtn = document.querySelector('#paymentModal .btn-success');
+  const resetBtn = () => {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '✅ Simpan Pembayaran'; }
+  };
+
+  let proofUrl = '';
+  let uploadedFileName = '';
+  if (proofFile) {
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Mengupload bukti ke Drive...'; }
+    try {
+      const uploadRes = await uploadProofToDrive(proofFile, m, g, [month]);
+      proofUrl = uploadRes.proofUrl;
+      uploadedFileName = uploadRes.fileName || '';
+    } catch (err) {
+      resetBtn();
+      showNotif('❌ Gagal upload bukti bayar: ' + err.message, 'error');
+      return;
+    }
+  }
+
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Menyimpan...'; }
 
   const payId = newId();
   const newPay = { id: payId, memberId, month, payDate, amount, proofUrl, note, timestamp: Date.now() };
   DB.payments.push(newPay);
   saveData();
-  if (useSheets()) gasRequest('savePayment', { data: newPay }).catch(e => showNotif('⚠️ Gagal simpan ke Sheets: ' + e.message, 'error'));
+  if (useSheets()) {
+    try {
+      await gasRequest('savePayment', { data: newPay });
+    } catch (e) {
+      showNotif('⚠️ Gagal simpan ke Sheets: ' + e.message, 'error');
+    }
+  }
+  resetProofState('single');
   closeModal('paymentModal');
 
   // Re-render tabel yang aktif
   if (document.getElementById('paymentTableWrap')) renderPaymentTable();
   if (document.getElementById('tabHistory') && document.getElementById('tabHistory').style.display!=='none') renderHistoryAdmin();
 
+  const proofInfo = uploadedFileName ? ` (Bukti: ${uploadedFileName})` : '';
+
   // Auto kirim WA terima kasih langsung via API
-  const m = DB.members.find(x=>x.id===memberId);
   if (m && m.wa) {
     showNotif('💬 Mengirim pesan terima kasih ke ' + m.name + '...', 'info');
-    const g = DB.groups.find(x=>x.id===m.groupId);
     const paidSoFar = getMemberPaidMonths(memberId).length;
     const totalTarget = m.type * 10;
     const totalPaidRp = getMemberPayments(memberId).reduce((s,p)=>s+p.amount,0);
@@ -1374,12 +1747,12 @@ async function savePayment(memberId) {
     const msg = buildThankYouMsg(m.name, g?.name||'Qurban', month, payDate, amount, totalPaidRp, totalTarget, sisaBln);
     const result = await sendWaAPI(m.wa, msg);
     if (result.ok) {
-      showNotif('✅ Pembayaran disimpan & pesan terima kasih terkirim ke ' + m.name, 'success');
+      showNotif('✅ Pembayaran disimpan' + proofInfo + ' & pesan terima kasih terkirim ke ' + m.name, 'success');
     } else {
-      showNotif('✅ Pembayaran disimpan. ⚠️ Gagal kirim WA: ' + result.err, 'error');
+      showNotif('✅ Pembayaran disimpan' + proofInfo + '. ⚠️ Gagal kirim WA: ' + result.err, 'error');
     }
   } else {
-    showNotif('✅ Pembayaran berhasil disimpan', 'success');
+    showNotif('✅ Pembayaran berhasil disimpan' + proofInfo, 'success');
   }
 }
 
@@ -1389,6 +1762,7 @@ function openBulkPaymentForm(memberId) {
   const g = DB.groups.find(x => x.id === m.groupId);
   const paidMonths = getMemberPaidMonths(memberId);
   const unpaid = MONTHS.filter(mo => !paidMonths.includes(mo.num));
+  resetProofState('bulk');
 
   if (!unpaid.length) {
     showNotif('Semua bulan sudah lunas untuk shohibul ini! 🎉', 'info');
@@ -1443,11 +1817,7 @@ function openBulkPaymentForm(memberId) {
       </div>
     </div>
 
-    <div class="form-group">
-      <label class="form-label">Link Bukti Pembayaran</label>
-      <input type="url" class="form-control" id="bulkProof" placeholder="https://drive.google.com/... atau link lainnya">
-      <div class="form-hint">Opsional. Satu bukti untuk semua bulan yang dipilih.</div>
-    </div>
+    ${getUploadWidgetHtml('bulk', memberId, 'Opsional. Satu bukti disimpan ke folder shohibul untuk semua bulan yang dipilih.')}
     <div class="form-group">
       <label class="form-label">Catatan</label>
       <input type="text" class="form-control" id="bulkNote" placeholder="cth: Bayar lunas 5 bulan sekaligus">
@@ -1461,6 +1831,7 @@ function openBulkPaymentForm(memberId) {
     </div>
   `;
   openModal('bulkPaymentModal');
+  setupProofDropzone('bulk', memberId);
   updateBulkTotal(memberId);
 }
 
@@ -1515,19 +1886,21 @@ function updateBulkTotal(memberId) {
 
   // Update label styles for checked state consistency
   checks.forEach(cb => updateBulkLabelStyle(cb.value, true));
+  updateProofRenamePreview('bulk', memberId);
 }
 
 async function saveBulkPayment(memberId) {
   const m = DB.members.find(x => x.id === memberId);
   if (!m) return;
+  const g = DB.groups.find(x => x.id === m.groupId);
 
   const checks = [...document.querySelectorAll('[id^="bulkCb_"]:checked')];
   if (!checks.length) { showNotif('Pilih minimal 1 bulan!', 'error'); return; }
 
   const payDate = document.getElementById('bulkDate').value;
   const amtPerMonth = parseInt(document.getElementById('bulkAmountPerMonth').value) || m.type;
-  const proofUrl = document.getElementById('bulkProof').value.trim();
   const note = document.getElementById('bulkNote').value.trim();
+  const proofFile = selectedProofFiles.bulk;
 
   if (!payDate) { showNotif('Tanggal bayar wajib diisi!', 'error'); return; }
 
@@ -1541,10 +1914,30 @@ async function saveBulkPayment(memberId) {
   }
 
   const saveBtn = document.getElementById('bulkSaveBtn');
+  const resetBtn = () => {
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '⚡ Simpan Pembayaran Sekaligus'; }
+  };
+
+  let proofUrl = '';
+  let uploadedFileName = '';
+  if (proofFile) {
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Mengupload bukti ke Drive...'; }
+    try {
+      const uploadRes = await uploadProofToDrive(proofFile, m, g, selectedMonths);
+      proofUrl = uploadRes.proofUrl;
+      uploadedFileName = uploadRes.fileName || '';
+    } catch (err) {
+      resetBtn();
+      showNotif('❌ Gagal upload bukti bayar: ' + err.message, 'error');
+      return;
+    }
+  }
+
   if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '⏳ Menyimpan...'; }
 
   // Simpan semua bulan yang dipilih
   const now = Date.now();
+  const sheetTasks = [];
   selectedMonths.forEach((mn, idx) => {
     const bp = {
       id: newId(),
@@ -1557,9 +1950,17 @@ async function saveBulkPayment(memberId) {
       timestamp: now + idx
     };
     DB.payments.push(bp);
-    if (useSheets()) gasRequest('savePayment', { data: bp }).catch(e => showNotif('⚠️ Gagal simpan ke Sheets: ' + e.message, 'error'));
+    if (useSheets()) {
+      sheetTasks.push(
+        gasRequest('savePayment', { data: bp }).catch(e => {
+          showNotif('⚠️ Gagal simpan ke Sheets: ' + e.message, 'error');
+        })
+      );
+    }
   });
   saveData();
+  if (sheetTasks.length) await Promise.all(sheetTasks);
+  resetProofState('bulk');
   closeModal('bulkPaymentModal');
 
   // Refresh tabel
@@ -1567,10 +1968,11 @@ async function saveBulkPayment(memberId) {
   if (document.getElementById('tabHistory') && document.getElementById('tabHistory').style.display !== 'none') renderHistoryAdmin();
   if (document.getElementById('tabMembers') && document.getElementById('tabMembers').style.display !== 'none') renderMembersAdmin();
 
+  const proofInfo = uploadedFileName ? ` (Bukti: ${uploadedFileName})` : '';
+
   // Kirim WA ucapan terima kasih
   if (m.wa) {
     showNotif(`💬 Menyimpan ${selectedMonths.length} bulan & mengirim pesan ke ${m.name}...`, 'info');
-    const g = DB.groups.find(x => x.id === m.groupId);
     const paidSoFar = getMemberPaidMonths(memberId).length;
     const totalPaidRp = getMemberPayments(memberId).reduce((s,p) => s + p.amount, 0);
     const totalTarget = m.type * 10;
@@ -1606,12 +2008,12 @@ _Jazakumullahu khairan katsiran_
 
     const result = await sendWaAPI(m.wa, msg);
     if (result.ok) {
-      showNotif(`✅ ${selectedMonths.length} bulan disimpan & pesan terima kasih terkirim ke ${m.name}`, 'success');
+      showNotif(`✅ ${selectedMonths.length} bulan disimpan${proofInfo} & pesan terima kasih terkirim ke ${m.name}`, 'success');
     } else {
-      showNotif(`✅ ${selectedMonths.length} bulan disimpan. ⚠️ Gagal kirim WA: ${result.err}`, 'error');
+      showNotif(`✅ ${selectedMonths.length} bulan disimpan${proofInfo}. ⚠️ Gagal kirim WA: ${result.err}`, 'error');
     }
   } else {
-    showNotif(`✅ ${selectedMonths.length} bulan pembayaran berhasil disimpan!`, 'success');
+    showNotif(`✅ ${selectedMonths.length} bulan pembayaran berhasil disimpan!${proofInfo}`, 'success');
   }
 }
 
