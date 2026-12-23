@@ -4,12 +4,14 @@
 // ============================================================
 //
 //  CARA DEPLOY:
-//  1. Buka https://script.google.com → buat project baru
-//  2. Paste seluruh kode ini, ganti SPREADSHEET_ID di bawah
-//  3. Klik Deploy → New Deployment → Web app
+//  1. Buka https://script.google.com → buka project Anda / buat baru
+//  2. Paste seluruh kode ini, pastikan SPREADSHEET_ID sudah benar
+//  3. Jalankan fungsi testDriveAccess() sekali untuk memberi izin Google Drive
+//  4. Klik Deploy → Manage deployments → Edit → New version → Deploy
+//     (Atau New Deployment → Web app jika baru pertama kali)
 //     - Execute as : Me
 //     - Who has access : Anyone
-//  4. Copy URL deployment → paste ke variabel GAS_URL di file HTML
+//  5. Copy URL deployment → paste ke variabel GAS_URL di file HTML
 //
 //  STRUKTUR SHEET (dibuat otomatis jika belum ada):
 //  - Sheet "Groups"   : id | name | desc | maxMembers
@@ -21,6 +23,10 @@
 // Cara dapat ID: buka spreadsheet → lihat URL
 // https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit
 const SPREADSHEET_ID = 'PASTE_SPREADSHEET_ID_DISINI';
+
+// ID Folder Google Drive utama untuk penyimpanan bukti pembayaran
+// https://drive.google.com/drive/folders/1OO80rTGI-ITcgGF0uUyvp3aqpcSjloir
+const PROOF_FOLDER_ID = '1OO80rTGI-ITcgGF0uUyvp3aqpcSjloir';
 
 // Nama sheet
 const SHEET_GROUPS   = 'Groups';
@@ -58,6 +64,7 @@ function doPost(e) {
       case 'deleteMember': result = deleteMember(payload.id);        break;
       case 'savePayment':  result = savePayment(payload.data);       break;
       case 'deletePayment':result = deletePayment(payload.id);       break;
+      case 'uploadProof':  result = uploadProof(payload.data);       break;
       default:
         result = { error: 'Action tidak dikenal: ' + action };
     }
@@ -331,8 +338,196 @@ function deletePaymentsByMemberId(memberId) {
 }
 
 // ============================================================
+// GOOGLE DRIVE — UPLOAD BUKTI PEMBAYARAN
+// ============================================================
+
+/**
+ * Bersihkan karakter yang tidak aman untuk nama file/folder Drive.
+ */
+function sanitizeDriveName(name) {
+  return String(name || '')
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Normalisasi kunci pencocokan nama folder (tidak peka huruf besar/kecil & tanda baca).
+ */
+function normalizeFolderKey(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Ambil ekstensi file dari nama asli atau MIME type.
+ */
+function getFileExtension(fileName, mimeType) {
+  const cleanName = String(fileName || '').trim();
+  const dotIdx = cleanName.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < cleanName.length - 1) {
+    const ext = cleanName.substring(dotIdx + 1).toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (ext && ext.length <= 5) return '.' + ext;
+  }
+
+  const mimeMap = {
+    'image/jpeg': '.jpg',
+    'image/jpg':  '.jpg',
+    'image/png':  '.png',
+    'image/webp': '.webp',
+    'image/gif':  '.gif',
+    'image/heic': '.heic',
+    'image/heif': '.heif',
+    'application/pdf': '.pdf',
+  };
+  return mimeMap[String(mimeType || '').toLowerCase()] || '.jpg';
+}
+
+/**
+ * Cari subfolder berdasarkan nama shohibul di dalam PROOF_FOLDER_ID.
+ * Mendukung 2 struktur folder:
+ *  1) Root / Nama Shohibul
+ *  2) Root / Nama Kelompok / Nama Shohibul
+ * Jika belum ada, buat subfolder baru dengan nama shohibul.
+ */
+function findOrCreateMemberFolder(rootFolder, memberName, groupName) {
+  const safeMemberName = sanitizeDriveName(memberName) || 'Tanpa Nama';
+  const targetKey = normalizeFolderKey(safeMemberName);
+  const groupKey  = normalizeFolderKey(groupName);
+
+  const level1Folders = [];
+  let matchedGroupFolder = null;
+
+  const folders = rootFolder.getFolders();
+  while (folders.hasNext()) {
+    const f = folders.next();
+    const fKey = normalizeFolderKey(f.getName());
+    if (fKey === targetKey) {
+      return f;
+    }
+    if (groupKey && fKey === groupKey) {
+      matchedGroupFolder = f;
+    }
+    level1Folders.push(f);
+  }
+
+  // Cek 1 level di dalam folder kelompok (prioritaskan folder kelompok yang cocok)
+  const orderedParents = matchedGroupFolder
+    ? [matchedGroupFolder].concat(level1Folders.filter(f => f.getId() !== matchedGroupFolder.getId()))
+    : level1Folders;
+
+  for (let i = 0; i < orderedParents.length; i++) {
+    const subFolders = orderedParents[i].getFolders();
+    while (subFolders.hasNext()) {
+      const sf = subFolders.next();
+      if (normalizeFolderKey(sf.getName()) === targetKey) {
+        return sf;
+      }
+    }
+  }
+
+  // Jika folder belum ada, buat di dalam folder kelompok (jika ada) atau langsung di root folder
+  const parentFolder = matchedGroupFolder || rootFolder;
+  return parentFolder.createFolder(safeMemberName);
+}
+
+/**
+ * Upload bukti pembayaran ke Google Drive sesuai folder shohibul
+ * dengan nama file: "Pembayaran Bulan <Nama Bulan>.<ext>"
+ */
+function uploadProof(data) {
+  if (!data || !data.base64Data) {
+    return { error: 'Data file bukti pembayaran tidak ditemukan' };
+  }
+
+  let memberName = String(data.memberName || '').trim();
+  let groupName  = String(data.groupName || '').trim();
+
+  // Fallback: cari nama shohibul / kelompok dari sheet jika tidak dikirim dari HTML
+  if ((!memberName || !groupName) && data.memberId) {
+    try {
+      const members = sheetToObjects(SHEET_MEMBERS).map(normalizeMember);
+      const member = members.find(m => m.id === String(data.memberId));
+      if (member) {
+        if (!memberName) memberName = member.name;
+        if (!groupName && member.groupId) {
+          const groups = sheetToObjects(SHEET_GROUPS).map(normalizeGroup);
+          const group = groups.find(g => g.id === member.groupId);
+          if (group) groupName = group.name;
+        }
+      }
+    } catch (lookupErr) {
+      Logger.log('Fallback lookup member/group gagal: ' + lookupErr.toString());
+    }
+  }
+
+  if (!memberName) {
+    return { error: 'Nama shohibul tidak valid untuk penentuan folder Drive' };
+  }
+
+  // Format base64 (hapus prefix data URL jika ada)
+  const rawBase64 = String(data.base64Data);
+  const commaIdx  = rawBase64.indexOf(',');
+  const cleanBase64 = (rawBase64.indexOf('data:') === 0 && commaIdx !== -1)
+    ? rawBase64.substring(commaIdx + 1)
+    : rawBase64;
+
+  const mimeType = String(data.mimeType || 'image/jpeg').trim();
+  const ext = getFileExtension(data.fileName, mimeType);
+  const monthLabel = sanitizeDriveName(data.monthLabel || '') || 'Tanpa Bulan';
+  const finalFileName = 'Pembayaran Bulan ' + monthLabel + ext;
+
+  const bytes = Utilities.base64Decode(cleanBase64);
+  if (!bytes || !bytes.length) {
+    return { error: 'Isi file bukti pembayaran kosong atau rusak' };
+  }
+
+  const rootFolder = DriveApp.getFolderById(PROOF_FOLDER_ID);
+  const targetFolder = findOrCreateMemberFolder(rootFolder, memberName, groupName);
+  const blob = Utilities.newBlob(bytes, mimeType, finalFileName);
+  const file = targetFolder.createFile(blob);
+
+  // Set agar link bukti bisa dibuka oleh admin & shohibul lewat "Lihat Bukti"
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (shareErr) {
+    Logger.log('Peringatan setSharing gagal: ' + shareErr.toString());
+  }
+
+  return {
+    ok: true,
+    fileId: file.getId(),
+    fileName: file.getName(),
+    proofUrl: file.getUrl(),
+    folderName: targetFolder.getName(),
+    folderUrl: targetFolder.getUrl(),
+  };
+}
+
+// ============================================================
 // UTILITAS — jalankan manual untuk keperluan maintenance
 // ============================================================
+
+/**
+ * Jalankan fungsi ini SEKALI di editor Apps Script setelah update Kode.gs
+ * untuk memberi izin akses Google Drive dan memastikan folder tujuan bisa diakses.
+ */
+function testDriveAccess() {
+  const folder = DriveApp.getFolderById(PROOF_FOLDER_ID);
+  Logger.log('Berhasil terhubung ke folder Drive: ' + folder.getName());
+  Logger.log('URL Folder: ' + folder.getUrl());
+  const subFolders = folder.getFolders();
+  let count = 0;
+  while (subFolders.hasNext()) {
+    const sf = subFolders.next();
+    Logger.log(' - Subfolder: ' + sf.getName());
+    count++;
+  }
+  Logger.log('Total subfolder langsung: ' + count);
+}
+
 
 /**
  * Hapus semua data (groups, members, payments) — HATI-HATI!
